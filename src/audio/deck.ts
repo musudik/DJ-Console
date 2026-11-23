@@ -26,10 +26,11 @@ export const isStreamTrack = (t: Track | null | undefined) => !!t && (t.source =
 
 export interface HotCue { pos: number; label: string; }
 export interface SavedLoop { start: number; end: number; beats: number; }
-export type PadMode = 'hotcue' | 'roll' | 'slicer' | 'sampler' | 'pitch' | 'loops' | 'jump' | 'padfx';
+export type PadMode = 'hotcue' | 'roll' | 'slicer' | 'sampler' | 'pitch' | 'loops' | 'jump' | 'padfx' | 'beatloop' | 'keyshift';
 export const PAD_MODES: { id: PadMode; label: string }[] = [
   { id: 'hotcue', label: 'HOT CUE' }, { id: 'roll', label: 'ROLL' }, { id: 'slicer', label: 'SLICER' }, { id: 'sampler', label: 'SAMPLER' },
   { id: 'pitch', label: 'PITCH PLAY' }, { id: 'loops', label: 'SAVED LOOP' }, { id: 'jump', label: 'BEAT JUMP' }, { id: 'padfx', label: 'PAD FX' },
+  { id: 'beatloop', label: 'BEAT LOOP' }, { id: 'keyshift', label: 'KEY SHIFT' },
 ];
 
 export interface DeckState {
@@ -259,6 +260,7 @@ export class Deck {
     const end = this.quantizePos(this.position); if (end <= this.state.loop.start) return;
     this.state.loop = { ...this.state.loop, end, active: true, beats: Math.round((end - this.state.loop.start) / this.beatLength) }; this.sendLoop();
   }
+  loopExit() { if (this.state.loop.active) { this.state.loop.active = false; this.sendLoop(); } }
   loopToggle() { if (this.state.loop.end > this.state.loop.start) { this.state.loop.active = !this.state.loop.active; this.sendLoop(); } }
   loopHalve() { const l = this.state.loop; if (l.beats > 1 / 32) { l.beats /= 2; l.end = l.start + l.beats * this.beatLength; this.sendLoop(); } }
   loopDouble() { const l = this.state.loop; if (l.beats < 64) { l.beats *= 2; l.end = l.start + l.beats * this.beatLength; this.sendLoop(); } }

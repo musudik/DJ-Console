@@ -5,3 +5,4 @@ dist
 .env.local
 server/node_modules
 server/cache
+_to_delete

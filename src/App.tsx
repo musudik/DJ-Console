@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
 import { useEngine, loadTrackToDeck } from './store';
 import { DeckPanel } from './ui/DeckPanel';
 import { Mixer } from './ui/Mixer';
 import { Browser } from './ui/Browser';
 import { SettingsPanel } from './ui/Settings';
+import { Flx4Panel } from './ui/Flx4Panel';
 import { Btn, useHotkey } from './ui/Controls';
 import { padPress } from './ui/Pads';
 import { MidiController } from './midi/midi';
@@ -15,12 +16,15 @@ export default function App() {
   const engine = useEngine();
   const [settings, setSettings] = useState<Settings>(loadSettings());
   const [showSettings, setShowSettings] = useState(false);
+  const [showFlx4, setShowFlx4] = useState(false);
   const [started, setStarted] = useState(false);
   const midi = useMemo(() => new MidiController(engine, (d, i, down) => padPress(engine, engine.deck(d), i, down)), [engine]);
 
   useEffect(() => { spotifyHandleRedirect(); }, []);
+  const [, midiTick] = useReducer((x: number) => x + 1, 0);
+  useEffect(() => midi.subscribe(midiTick), [midi]);
 
-  const start = async () => { await engine.start(); setStarted(true); };
+  const start = async () => { await engine.start(); setStarted(true); if (midi.supported) midi.connect().catch(() => { }); };
 
   useHotkey(useCallback((e: KeyboardEvent) => {
     if (!started) return;
@@ -71,6 +75,7 @@ export default function App() {
           <Btn onClick={() => engine.transition()} title="Sync + crossfade to the other deck now (T)">MIX NOW ⇄</Btn>
           <Btn on={s.recording} color="#ff3d5a" onClick={() => s.recording ? engine.stopRecording() : engine.startRecording()}>{s.recording ? `● REC ${Math.floor(s.recordSeconds / 60)}:${(s.recordSeconds % 60).toString().padStart(2, '0')}` : '● REC'}</Btn>
           {s.recordUrl && !s.recording && <a className="btn on" style={{ '--led': '#7cff4a' } as any} href={s.recordUrl} download={`dj-mix-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.webm`}>⬇ SAVE MIX</a>}
+          <Btn on={midi.flx4Connected} color="#7cff4a" onClick={() => setShowFlx4(true)} title="Virtual DDJ-FLX4 controller and MIDI monitor">{midi.flx4Connected ? '● FLX4' : 'FLX4'}</Btn>
           <Btn onClick={() => setShowSettings(true)}>⚙</Btn>
         </div>
       </header>
@@ -80,7 +85,8 @@ export default function App() {
         <div onDragOver={e => e.preventDefault()} onDrop={dropOnDeck('B')}><DeckPanel engine={engine} deck={engine.deckB} color="#ff3d81" vinylMode={settings.vinylMode} side="right" /></div>
       </main>
       <Browser engine={engine} onOpenSettings={() => setShowSettings(true)} />
-      {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} midi={midi} onSettings={setSettings} />}
+      {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} midi={midi} engine={engine} onSettings={setSettings} onOpenFlx4={() => setShowFlx4(true)} />}
+      {showFlx4 && <Flx4Panel engine={engine} midi={midi} onClose={() => setShowFlx4(false)} />}
     </div>
   );
 }

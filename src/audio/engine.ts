@@ -13,6 +13,11 @@ export interface MasterState {
   autoMix: boolean;
   fx1Assign: 'A' | 'B' | 'both' | 'off';
   started: boolean;
+  /** 'stereo' = master to the default output. 'quad' = 4-channel device such as the DDJ-FLX4: master on 1-2, headphones on 3-4 */
+  outputMode: 'stereo' | 'quad';
+  outputDevice: string;      // '' = system default (AudioContext.setSinkId)
+  outputChannels: number;    // max channels the current output reports
+  outputError: string | null;
 }
 
 type Listener = () => void;
@@ -26,9 +31,10 @@ export class Engine {
   private xfA!: GainNode; private xfB!: GainNode;
   private cueBus!: GainNode; private merger!: ChannelMergerNode; private splitter!: ChannelSplitterNode;
   private masterToOut!: GainNode; private cueToOut!: GainNode; private splitMasterL!: GainNode; private splitCueR!: GainNode;
+  private quadOut!: GainNode; private hpCue!: GainNode; private hpMaster!: GainNode;
   private micStream: MediaStream | null = null; private micGain!: GainNode; private micReverbGain!: GainNode;
   private recDest!: MediaStreamAudioDestinationNode; private recorder: MediaRecorder | null = null; private recChunks: Blob[] = []; private recTimer: number | null = null;
-  state: MasterState = { crossfader: 0, xfCurve: 'smooth', masterVol: 0.9, cueMix: 0.5, splitCue: false, recording: false, recordSeconds: 0, recordUrl: null, mic: { on: false, level: 0.8, talkover: true, reverb: 0.2, available: false, error: null }, autoMix: false, fx1Assign: 'A', started: false };
+  state: MasterState = { crossfader: 0, xfCurve: 'smooth', masterVol: 0.9, cueMix: 0.5, splitCue: false, recording: false, recordSeconds: 0, recordUrl: null, mic: { on: false, level: 0.8, talkover: true, reverb: 0.2, available: false, error: null }, autoMix: false, fx1Assign: 'A', started: false, outputMode: 'stereo', outputDevice: '', outputChannels: 2, outputError: null };
   private listeners = new Set<Listener>();
   ready: Promise<void>;
   queue: Track[] = [];
@@ -66,6 +72,17 @@ export class Engine {
     this.limiter.connect(this.splitMasterL); this.splitMasterL.connect(this.merger, 0, 1); // master -> Right
     this.cueBus.connect(this.splitCueR); this.splitCueR.connect(this.merger, 0, 0);         // cue -> Left
     this.merger.connect(ctx.destination);
+
+    // 4-channel routing for controllers with a built-in sound card (DDJ-FLX4: outputs 1-2 master, 3-4 headphones)
+    const m4 = ctx.createChannelMerger(4); m4.channelInterpretation = 'discrete';
+    const sM = ctx.createChannelSplitter(2); this.limiter.connect(sM); sM.connect(m4, 0, 0); sM.connect(m4, 1, 1);
+    const hp = ctx.createGain(); this.hpCue = ctx.createGain(); this.hpMaster = ctx.createGain();
+    this.cueBus.connect(this.hpCue); this.limiter.connect(this.hpMaster); this.hpCue.connect(hp); this.hpMaster.connect(hp);
+    const sH = ctx.createChannelSplitter(2); hp.connect(sH); sH.connect(m4, 0, 2); sH.connect(m4, 1, 3);
+    this.quadOut = ctx.createGain(); this.quadOut.gain.value = 0; this.quadOut.channelCountMode = 'explicit'; this.quadOut.channelCount = 4; this.quadOut.channelInterpretation = 'discrete';
+    m4.connect(this.quadOut); this.quadOut.connect(ctx.destination);
+    this.setCueMix(this.state.cueMix);
+    this.state.outputChannels = ctx.destination.maxChannelCount;
 
     // mic
     this.micGain = ctx.createGain(); this.micGain.gain.value = 0;
@@ -121,10 +138,52 @@ export class Engine {
   setMasterVol(v: number) { this.state.masterVol = v; this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.01); this.emit(); }
   setPfl(deck: Deck, on: boolean) { deck.setPfl(on); deck.pflOutput.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.01); }
   setSplitCue(on: boolean) {
-    this.state.splitCue = on; const t = this.ctx.currentTime;
-    this.masterToOut.gain.setTargetAtTime(on ? 0 : 1, t, 0.02);
-    this.splitMasterL.gain.setTargetAtTime(on ? 1 : 0, t, 0.02); this.splitCueR.gain.setTargetAtTime(on ? 1 : 0, t, 0.02);
+    this.state.splitCue = on; this.setOutputMode(this.state.outputMode);
+  }
+  /** Headphone mix knob: 0 = cue only, 1 = master only (used by the 4-channel output) */
+  setCueMix(v: number) {
+    this.state.cueMix = v; const t = this.ctx.currentTime;
+    this.hpCue.gain.setTargetAtTime(Math.cos(v * Math.PI / 2), t, 0.01); this.hpMaster.gain.setTargetAtTime(Math.sin(v * Math.PI / 2), t, 0.01);
     this.emit();
+  }
+  /** Pick the audio output device (Chrome/Edge 110+: AudioContext.setSinkId) */
+  async setOutputDevice(id: string) {
+    this.state.outputError = null;
+    try {
+      const c = this.ctx as any;
+      if (typeof c.setSinkId !== 'function') throw new Error('This browser cannot choose an output device — use Chrome or Edge, or set the controller as the system output.');
+      await c.setSinkId(id); this.state.outputDevice = id;
+    } catch (e: any) { this.state.outputError = e?.message || String(e); }
+    this.state.outputChannels = this.ctx.destination.maxChannelCount;
+    if (this.state.outputMode === 'quad') this.setOutputMode('quad'); else this.emit();
+  }
+  /** Switch between plain stereo and 4-channel (master 1-2 / headphones 3-4) output */
+  setOutputMode(mode: 'stereo' | 'quad') {
+    const dest = this.ctx.destination; const t = this.ctx.currentTime;
+    this.state.outputChannels = dest.maxChannelCount;
+    if (mode === 'quad' && dest.maxChannelCount < 4) {
+      this.state.outputError = `The selected output has ${dest.maxChannelCount} channels. Pick the DDJ-FLX4 as the output device first (it has 4).`;
+      mode = 'stereo';
+    } else if (mode === 'quad') this.state.outputError = null;
+    try {
+      dest.channelCount = mode === 'quad' ? 4 : 2; dest.channelInterpretation = mode === 'quad' ? 'discrete' : 'speakers';
+    } catch (e: any) { this.state.outputError = e?.message || String(e); mode = 'stereo'; }
+    this.state.outputMode = mode;
+    this.quadOut.gain.setTargetAtTime(mode === 'quad' ? 1 : 0, t, 0.02);
+    const stereo = mode === 'stereo';
+    this.masterToOut.gain.setTargetAtTime(stereo && !this.state.splitCue ? 1 : 0, t, 0.02);
+    this.splitMasterL.gain.setTargetAtTime(stereo && this.state.splitCue ? 1 : 0, t, 0.02); this.splitCueR.gain.setTargetAtTime(stereo && this.state.splitCue ? 1 : 0, t, 0.02);
+    this.emit();
+  }
+  async listOutputs(): Promise<{ id: string; label: string }[]> {
+    try {
+      let devs = await navigator.mediaDevices.enumerateDevices();
+      // labels are hidden until the page has had a media permission; ask once (mic permission) if needed
+      if (devs.some(d => d.kind === 'audiooutput' && !d.label)) {
+        try { const s = await navigator.mediaDevices.getUserMedia({ audio: true }); s.getTracks().forEach(t => t.stop()); devs = await navigator.mediaDevices.enumerateDevices(); } catch { }
+      }
+      return devs.filter(d => d.kind === 'audiooutput').map(d => ({ id: d.deviceId === 'default' ? '' : d.deviceId, label: d.label || 'Output ' + d.deviceId.slice(0, 6) }));
+    } catch { return []; }
   }
   setFx1Assign(a: MasterState['fx1Assign']) {
     this.state.fx1Assign = a; this.deckA.setFxAssign(a === 'A' || a === 'both'); this.deckB.setFxAssign(a === 'B' || a === 'both'); this.emit();

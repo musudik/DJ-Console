@@ -3,6 +3,11 @@
  * (decks 1 & 2 on MIDI channels 1 & 2, mixer on channel 7) plus MIDI LEARN for anything else.
  */
 import { Engine } from '../audio/engine';
+import { Flx4, describeFlx4 } from './flx4';
+
+export type Profile = 'auto' | 'flx4' | 'map';
+export interface MonitorLine { t: number; dir: 'in' | 'out' | 'virtual'; bytes: number[]; text: string; }
+const PROFILE_KEY = 'djconsole.midiprofile.v1';
 
 export type Action =
   | 'A.play' | 'A.cue' | 'A.sync' | 'A.tempo' | 'A.jog' | 'A.jogTouch' | 'A.fader' | 'A.trim' | 'A.eqHigh' | 'A.eqMid' | 'A.eqLow' | 'A.filter' | 'A.pfl' | 'A.loop' | 'A.keylock' | 'A.slip' | 'A.pad1' | 'A.pad2' | 'A.pad3' | 'A.pad4' | 'A.pad5' | 'A.pad6' | 'A.pad7' | 'A.pad8'
@@ -36,27 +41,89 @@ export class MidiController {
   map: Map;
   learning: Action | null = null;
   inputs: string[] = [];
+  outputs: string[] = [];
   lastMessage = '';
+  /** which driver handles incoming messages: the built-in DDJ-FLX4 driver or the learnable map */
+  profile: Profile = 'auto';
+  /** the FLX4 driver — also used by the on-screen virtual controller */
+  flx4: Flx4;
+  flx4Connected = false;
+  monitor: MonitorLine[] = [];
+  monitorOut = false;
+  error: string | null = null;
   onChange: () => void = () => { };
+  onMonitor: () => void = () => { };
+  private subs = new Set<() => void>();
+  subscribe(fn: () => void) { this.subs.add(fn); return () => { this.subs.delete(fn); }; }
+  private notify() { this.onChange(); this.subs.forEach(f => f()); }
   private access: any = null;
   constructor(private engine: Engine, private pad: (deck: 'A' | 'B', i: number, down: boolean) => void) {
     try { this.map = JSON.parse(localStorage.getItem(MAP_KEY) || 'null') || { ...DDJ_SX3_MAP }; } catch { this.map = { ...DDJ_SX3_MAP }; }
+    try { this.profile = (localStorage.getItem(PROFILE_KEY) as Profile) || 'auto'; } catch { }
+    this.flx4 = new Flx4(engine);
+    this.flx4.start();   // LED mirror for the virtual controller even before hardware is connected
   }
   get supported() { return !!(navigator as any).requestMIDIAccess; }
+  /** true when incoming hardware messages go to the FLX4 driver */
+  get usingFlx4() { return this.profile === 'flx4' || (this.profile === 'auto' && this.flx4Connected); }
+  setProfile(p: Profile) { this.profile = p; try { localStorage.setItem(PROFILE_KEY, p); } catch { } this.bind(); }
+
   async connect() {
-    this.access = await (navigator as any).requestMIDIAccess({ sysex: false });
-    const bind = () => { this.inputs = []; this.access.inputs.forEach((i: any) => { this.inputs.push(i.name); i.onmidimessage = (e: any) => this.handle(e.data); }); this.onChange(); };
-    this.access.onstatechange = bind; bind();
+    this.error = null;
+    // SysEx lets us send the FLX4 keep-alive (stops its demo light show, makes it report knob positions). Fall back without it.
+    try { this.access = await (navigator as any).requestMIDIAccess({ sysex: true }); }
+    catch { this.access = await (navigator as any).requestMIDIAccess({ sysex: false }); }
+    this.access.onstatechange = () => this.bind(); this.bind();
   }
-  resetMap() { this.map = { ...DDJ_SX3_MAP }; localStorage.setItem(MAP_KEY, JSON.stringify(this.map)); this.onChange(); }
-  learn(a: Action | null) { this.learning = a; this.onChange(); }
-  private handle(d: Uint8Array) {
+  private bind() {
+    if (!this.access) { this.notify(); return; }
+    this.inputs = []; this.outputs = [];
+    let flxIn = false; let flxOut: any = null;
+    this.access.inputs.forEach((i: any) => {
+      this.inputs.push(i.name); const isFlx = /FLX4/i.test(i.name || ''); flxIn = flxIn || isFlx;
+      i.onmidimessage = (e: any) => this.handle(e.data, isFlx);
+    });
+    this.access.outputs.forEach((o: any) => { this.outputs.push(o.name); if (/FLX4/i.test(o.name || '')) flxOut = o; });
+    const was = this.flx4Connected; this.flx4Connected = flxIn;
+    this.flx4.stop();
+    this.flx4.out = flxOut && this.usingFlx4 ? (b: number[]) => { flxOut.send(b); if (this.monitorOut) this.log('out', b); } : null;
+    this.flx4.sysexOut = !!this.access.sysexEnabled;
+    this.flx4.start();
+    if (flxIn && !was) this.lastMessage = 'Pioneer DDJ-FLX4 detected — FLX4 mapping active';
+    this.notify();
+  }
+
+  /** Feed a message as if it came from the hardware (virtual controller / tests). Always uses the FLX4 driver. */
+  inject(bytes: number[]) { this.log('virtual', bytes); this.flx4.handle(bytes); this.notify(); }
+
+  private log(dir: MonitorLine['dir'], b: ArrayLike<number>) {
+    const bytes = Array.from(b);
+    const text = bytes[0] === 0xF0 ? describeFlx4(0xF0, 0) : describeFlx4(bytes[0] >= 0x80 && bytes[0] < 0x90 ? bytes[0] + 0x10 : bytes[0], bytes[1]);
+    this.monitor.push({ t: performance.now(), dir, bytes, text }); if (this.monitor.length > 200) this.monitor.splice(0, this.monitor.length - 200);
+    this.onMonitor();
+  }
+  clearMonitor() { this.monitor = []; this.onMonitor(); }
+
+  resetMap() { this.map = { ...DDJ_SX3_MAP }; localStorage.setItem(MAP_KEY, JSON.stringify(this.map)); this.notify(); }
+  learn(a: Action | null) { this.learning = a; this.notify(); }
+  private handle(d: Uint8Array, fromFlx4 = false) {
+    if (d[0] >= 0xF0) return;
+    // the FLX4 driver takes everything from an FLX4 (or from any input when the FLX4 profile is forced), unless MIDI LEARN is running
+    if (!this.learning && (this.profile === 'flx4' || (this.profile === 'auto' && fromFlx4))) {
+      this.log('in', d); this.flx4.handle(d);
+      this.lastMessage = describeFlx4(d[0] >> 4 === 8 ? d[0] + 0x10 : d[0], d[1]) + ` = ${d[2]}`;
+      this.notify(); return;
+    }
+    this.log('in', d);
+    this.handleMapped(d);
+  }
+  private handleMapped(d: Uint8Array) {
     const type = d[0] >> 4, ch = d[0] & 0xf, num = d[1], val = d[2];
     if (type !== 9 && type !== 11 && type !== 8) return;
     const key = `${type === 8 ? 9 : type}:${ch}:${num}`;
     this.lastMessage = `${type === 11 ? 'CC' : 'Note'} ch${ch + 1} #${num} = ${val}`;
-    if (this.learning) { this.map[key] = this.learning; this.learning = null; localStorage.setItem(MAP_KEY, JSON.stringify(this.map)); this.onChange(); return; }
-    const action = this.map[key]; if (!action) { this.onChange(); return; }
+    if (this.learning) { this.map[key] = this.learning; this.learning = null; localStorage.setItem(MAP_KEY, JSON.stringify(this.map)); this.notify(); return; }
+    const action = this.map[key]; if (!action) { this.notify(); return; }
     const down = type === 9 && val > 0; const norm = val / 127;
     const e = this.engine;
     const [d1, what] = action.split('.') as [string, string];
@@ -87,6 +154,6 @@ export class MidiController {
       const unit = action.startsWith('fx1') ? e.fx1 : e.fx2;
       if (what === 'depth') unit.setDepth(norm); else if (down) unit.toggleSlot(parseInt(what.slice(2)) - 1);
     }
-    this.onChange();
+    this.notify();
   }
 }
