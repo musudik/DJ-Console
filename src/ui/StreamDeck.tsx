@@ -30,7 +30,7 @@ export function StreamDeck({ engine, deck, track, color }: { engine: Engine; dec
           if (!spotifyToken()) throw new Error('Connect Spotify in Settings first (Premium account needed for playback).');
           const p = new SpotifyPlayer(); p.onChange = () => tick(x => x + 1);
           await p.init(`DJ Console — Deck ${deck.id}`); if (cancelled) { p.destroy(); return; }
-          await p.load(track.streamId!); streams.set(deck.id, { kind: 'spotify', player: p, track }); p.setVolume(streamGain(engine, deck.id));
+          await p.load(track.streamId!); streams.set(deck.id, { kind: 'spotify', player: p, track }); p.setVolume(streamGain(engine, deck.id)); tick(x => x + 1);
         }
       } catch (e: any) { if (!cancelled) setErr(e?.message || String(e)); }
     })();
@@ -39,14 +39,15 @@ export function StreamDeck({ engine, deck, track, color }: { engine: Engine; dec
 
   const s = streams.get(deck.id); const p = s?.player;
   const bar = useRef<HTMLDivElement>(null); const timeEl = useRef<HTMLSpanElement>(null);
-  useAnimationFrame(() => { if (!p) return; const d = p.duration || 1; if (bar.current) bar.current.style.width = `${(p.position / d) * 100}%`; if (timeEl.current) timeEl.current.textContent = `${fmtTime(p.position)} / ${fmtTime(p.duration)}`; }, [p]);
+  useAnimationFrame(() => { if (!p) return; const d = p.duration || (s?.track.duration ?? 1) || 1; if (bar.current) bar.current.style.width = `${(p.position / d) * 100}%`; if (timeEl.current) timeEl.current.textContent = `${fmtTime(p.position)} / ${fmtTime(p.duration)}`; }, [p]);
 
   return (
     <div className="streamdeck">
       <div className="stream-video" ref={host} style={{ display: track.source === 'youtube' ? 'block' : 'none' }} />
       {track.source === 'spotify' && <div className="stream-art">{track.artwork && <img src={track.artwork} alt="" />}<div><b>{track.title}</b><br /><span>{track.artist}</span></div></div>}
-      {err && <div className="error">{err}</div>}
-      <div className="stream-progress" onPointerDown={e => { if (!p) return; const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); p.seek((e.clientX - b.left) / b.width * p.duration); }}>
+      {(err || (p as any)?.error) && <div className="error">{err || (p as any).error}</div>}
+      {!p && !err && <div className="stream-note">Connecting to {track.source === 'youtube' ? 'YouTube' : 'Spotify'}…</div>}
+      <div className="stream-progress" onPointerDown={e => { if (!p) return; const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); p.seek((e.clientX - b.left) / b.width * (p.duration || track.duration || 0)); }}>
         <div className="stream-bar" ref={bar} style={{ background: color }} />
       </div>
       <div className="stream-controls">

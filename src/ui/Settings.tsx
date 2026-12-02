@@ -50,7 +50,11 @@ export function SettingsPanel({ onClose, midi, engine, onSettings, onOpenFlx4 }:
           <label className="chk"><input type="checkbox" checked={s.dmbAutoMark} onChange={e => upd({ dmbAutoMark: e.target.checked })} /> Mark a request as playing when its deck starts (needs the key / PIN)</label>
 
           <h4>Spotify</h4>
-          <p className="muted">Create an app at developer.spotify.com, add <code>{redirect}</code> as a Redirect URI, and paste the Client ID. Playback needs Spotify Premium (Spotify's rule). Search + queue works on any account.</p>
+          {location.hostname === 'localhost' ? (
+            <p className="error">Spotify doesn't accept "localhost". Open this console at <a href={location.href.replace('//localhost', '//127.0.0.1')}>{location.origin.replace('localhost', '127.0.0.1')}</a> and set up Spotify there (settings are saved per address, so enter them again).</p>
+          ) : (
+            <p className="muted">Create an app at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer">developer.spotify.com/dashboard</a>, tick <b>Web API</b> and <b>Web Playback SDK</b>, add <code>{redirect}</code> as a Redirect URI, then paste the app's Client ID here. Playback needs Spotify Premium (Spotify's rule). Search works on any account.</p>
+          )}
           <div className="row"><input value={s.spotifyClientId} onChange={e => upd({ spotifyClientId: e.target.value })} placeholder="Spotify Client ID" />
             {spotifyToken() ? <Btn on color="#7cff4a" onClick={() => { spotifyLogout(); tick(x => x + 1); }}>CONNECTED · DISCONNECT</Btn> : <Btn color="#7cff4a" onClick={() => spotifyLogin().catch(e => alert(e.message))}>CONNECT</Btn>}</div>
 

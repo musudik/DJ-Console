@@ -16,7 +16,17 @@ function loadApi() {
   return apiPromise;
 }
 
+const NOT_EMBEDDABLE = "The video's owner doesn't allow it to play outside YouTube (common for official label / VEVO music videos). Pick another upload of the song (a lyric video or audio upload usually works), or use the YouTube (full control) source.";
+const YT_ERRORS: Record<number, string> = {
+  2: 'YouTube rejected the video link (bad video ID).',
+  5: "This video can't play in the browser's HTML5 player.",
+  100: 'This video was removed or made private.',
+  101: NOT_EMBEDDABLE, 150: NOT_EMBEDDABLE,
+  153: 'YouTube needs to know which site is playing the video. Open the console at http://127.0.0.1:5173 (or your https site), not from a file, and reload.',
+};
+
 export class YouTubePlayer {
+  error: string | null = null;
   private player: any = null; private readyP: Promise<void> | null = null;
   onChange: () => void = () => { };
   private _playing = false;
@@ -29,7 +39,8 @@ export class YouTubePlayer {
         playerVars: { controls: 0, disablekb: 1, rel: 0, modestbranding: 1, playsinline: 1, origin: window.location.origin },
         events: {
           onReady: () => res(),
-          onStateChange: (e: any) => { this._playing = e.data === 1; this.onChange(); },
+          onStateChange: (e: any) => { this._playing = e.data === 1; if (e.data === 1) this.error = null; this.onChange(); },
+          onError: (e: any) => { this._playing = false; this.error = YT_ERRORS[e.data] || `YouTube player error ${e.data}.`; this.onChange(); },
         },
       });
     });

@@ -70,7 +70,7 @@ export const youtube: Provider = {
     if (id) return [{ id: 'yt' + id, title: 'YouTube video ' + id, artist: 'YouTube', source: 'youtube', streamId: id, artwork: `https://i.ytimg.com/vi/${id}/mqdefault.jpg` }];
     const { youtubeApiKey } = loadSettings();
     if (youtubeApiKey) {
-      const r = await fetch(`https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=20&q=${encodeURIComponent(q)}&key=${youtubeApiKey}`);
+      const r = await fetch(`https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoSyndicated=true&videoCategoryId=10&maxResults=20&q=${encodeURIComponent(q)}&key=${youtubeApiKey}`);
       const j = await r.json(); if (j.error) throw new Error(j.error.message);
       return (j.items || []).map((x: any): Track => ({ id: 'yt' + x.id.videoId, title: decode(x.snippet.title), artist: x.snippet.channelTitle, source: 'youtube', streamId: x.id.videoId, artwork: x.snippet.thumbnails?.medium?.url }));
     }
